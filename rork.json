@@ -1,0 +1,10 @@
+{
+  "$schema": "https://rork.com/schema/rork.json",
+  "apps": [
+    {
+      "name": "Tile World",
+      "path": "android-tile-world",
+      "framework": "kotlin"
+    }
+  ]
+}

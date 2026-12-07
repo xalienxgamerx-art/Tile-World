@@ -1,0 +1,269 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Earth-Scale Tile World</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#0d1520;color:#e8edf2;font:13px system-ui,sans-serif}canvas{position:fixed;inset:0;touch-action:none}
+.p{position:fixed;left:8px;right:8px;background:#0d1520d9;border-radius:10px;padding:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center}#top{top:8px}#bot{bottom:8px}
+button,select,input{font:inherit;background:#22344a;color:inherit;border:0;border-radius:6px;padding:7px 10px}input{width:70px}</style></head><body>
+<canvas id="c"></canvas>
+<div class="p" id="top"><label>Seed <input id="seed" type="number" value="7"></label><button id="go">Generate</button><button id="rnd">Random</button><label>Tile <select id="ts"><option value="1">1 px</option><option value="2">2 px</option><option value="4" selected>4 px</option><option value="8">8 px</option><option value="16">16 px</option></select></label><button id="in">＋</button><button id="out">−</button><button id="home">World</button></div>
+<div class="p" id="bot"><span id="info">Forming plates…</span></div>
+<script id="core">
+const D2R=Math.PI/180,KM=40075;
+let seed=1,perm,plates,sea=0,GW=540,GH=270,gT,gM,rivers;
+function rng(s){return()=>{s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function h(x,y,z){return perm[(perm[(perm[x&255]+y)&255]+z)&255]/127.5-1}
+function noise(x,y,z){const X=Math.floor(x),Y=Math.floor(y),Z=Math.floor(z);x-=X;y-=Y;z-=Z;const u=x*x*(3-2*x),v=y*y*(3-2*y),w=z*z*(3-2*z),L=(a,b,t)=>a+(b-a)*t;
+return L(L(L(h(X,Y,Z),h(X+1,Y,Z),u),L(h(X,Y+1,Z),h(X+1,Y+1,Z),u),v),L(L(h(X,Y,Z+1),h(X+1,Y,Z+1),u),L(h(X,Y+1,Z+1),h(X+1,Y+1,Z+1),u),v),w)}
+function fbm(p,f,n,o=0){let s=0,a=.5;for(let i=0;i<n;i++){s+=a*noise(p[0]*f+o,p[1]*f+o*1.7,p[2]*f+o*2.3);f*=2.03;a*=.5}return s}
+function xyz(lon,lat){const c=Math.cos(lat*D2R);return[c*Math.cos(lon*D2R),c*Math.sin(lon*D2R),Math.sin(lat*D2R)]}
+const sm=(a,b,x)=>{x=Math.min(1,Math.max(0,(x-a)/(b-a)));return x*x*(3-2*x)};
+let cut=0;
+function contAt(q,A,B,d){return fbm(q,1.35,7,5)*2.7+(A.k+(B.k-A.k)*.5*(1-sm(0,.3,d)))*.2}
+/* elevation in metres before sea-level shift; oct = detail octaves for the zoom level */
+function rawElev(p,oct){
+ const q=[p[0]+.22*fbm(p,2.1,5,11),p[1]+.22*fbm(p,2.1,5,37),p[2]+.22*fbm(p,2.1,5,71)];
+ let a=9,b=9,A,B;for(const P of plates){const d=Math.hypot(q[0]-P.c[0],q[1]-P.c[1],q[2]-P.c[2]);if(d<a){b=a;B=A;a=d;A=P}else if(d<b){b=d;B=P}}
+ const cont=contAt(q,A,B,b-a)-cut;
+ const land=sm(-.04,.14,cont);
+ let e=-4300+land*4550+cont*700;
+ let n=[B.c[0]-A.c[0],B.c[1]-A.c[1],B.c[2]-A.c[2]],l=Math.hypot(...n);
+ const va=cross(A.w,p),vb=cross(B.w,p);
+ const conv=((va[0]-vb[0])*n[0]+(va[1]-vb[1])*n[1]+(va[2]-vb[2])*n[2])/l;
+ const edge=b-a,near=Math.exp(-edge*edge/.0045),wide=Math.exp(-edge*edge/.025);
+ const ridge=1-Math.abs(fbm(p,14,5,91))*2.2;
+ let mt=0;
+ if(conv>0){const c=Math.min(1,conv);mt=c*land*(near*3300+wide*700)*(.35+.65*Math.max(0,ridge));
+  if(land<.5)e+=c*(1-land)*(A.k<B.k?-3200*near:2300*near*Math.max(0,fbm(p,30,4,8)*3))}
+ else{const c=Math.min(1,-conv);e+=c*near*((1-land)*1900-land*700)}
+ /* old eroded ranges */
+ mt+=land*Math.max(0,fbm(q,3.3,4,130))*1800*Math.max(0,ridge);
+ e+=mt;
+ /* fractal detail down to metres */
+ let f=40,amp=420*(.35+Math.min(1,mt/1500));
+ for(let i=0;i<oct;i++){e+=amp*noise(p[0]*f+i*19.1,p[1]*f+i*7.7,p[2]*f+i*3.3);f*=2;amp*=i<8?.55:.52}
+ return e}
+function cross(a,b){return[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
+function grid(g,lon,lat){let x=((lon+180)/360*GW-.5),y=Math.min(GH-1.001,Math.max(0,(90-lat)/180*GH-.5));const X=Math.floor(x),Y=Math.floor(y);x-=X;y-=Y;const i=(a,b)=>g[b*GW+((a%GW)+GW)%GW];
+return(i(X,Y)*(1-x)+i(X+1,Y)*x)*(1-y)+(i(X,Y+1)*(1-x)+i(X+1,Y+1)*x)*y}
+function build(s){
+ seed=s;const R=rng(s);const t=[...Array(256).keys()];for(let i=255;i>0;i--){const j=R()*(i+1)|0;[t[i],t[j]]=[t[j],t[i]]}perm=t;
+ plates=[];for(let i=0;i<22;i++){const c=xyz(R()*360-180,Math.asin(R()*2-1)/D2R),w=xyz(R()*360-180,Math.asin(R()*2-1)/D2R),sp=.6+R()*1.4;plates.push({c,w:w.map(v=>v*sp),k:R()<.42?.55+R()*.4:-.55-R()*.3})}
+ const C=[];for(let i=0;i<6000;i++){const p=xyz(R()*360-180,Math.asin(R()*2-1)/D2R);const q=[p[0]+.22*fbm(p,2.1,5,11),p[1]+.22*fbm(p,2.1,5,37),p[2]+.22*fbm(p,2.1,5,71)];const d=plates.map(P=>[Math.hypot(q[0]-P.c[0],q[1]-P.c[1],q[2]-P.c[2]),P]).sort((a,b)=>a[0]-b[0]);C.push(contAt(q,d[0][1],d[1][1],d[1][0]-d[0][0]))}C.sort((a,b)=>a-b);cut=C[C.length*.63|0];
+ const E=new Float32Array(GW*GH);for(let y=0;y<GH;y++)for(let x=0;x<GW;x++)E[y*GW+x]=rawElev(xyz((x+.5)/GW*360-180,90-(y+.5)/GH*180),3);
+ const srt=[];for(let y=0;y<GH;y++){const w=Math.cos((90-(y+.5)/GH*180)*D2R);for(let x=0;x<GW;x+=2)srt.push([E[y*GW+x],w])}
+ srt.sort((a,b)=>a[0]-b[0]);let tot=srt.reduce((s,v)=>s+v[1],0),acc=0;for(const v of srt){acc+=v[1];if(acc>=tot*.69){sea=v[0];break}}
+ for(let i=0;i<E.length;i++)E[i]-=sea;
+ /* climate: winds carry ocean moisture, mountains strip it */
+ gT=new Float32Array(GW*GH);let M=new Float32Array(GW*GH);
+ for(let y=0;y<GH;y++){const lat=90-(y+.5)/GH*180,al=Math.abs(lat),dir=al<30||al>60?-1:1;
+  const band=.25+.9*Math.exp(-((al/11)**2))+.55*Math.exp(-(((al-50)/15)**2))-.22*Math.exp(-(((al-25)/9)**2));
+  let m=.5,prev=0;for(let k=0;k<GW*2;k++){const x=dir>0?k%GW:GW-1-k%GW,i=y*GW+x,e=E[i];
+   if(e<0){m+=(1-m)*.08;prev=0}else{const rise=Math.max(0,e-prev);m*=.988*Math.exp(-rise/2600);m+=al<12?.006:.0012;prev=e}
+   M[i]=m*band*1.35}
+  for(let x=0;x<GW;x++){const p=xyz((x+.5)/GW*360-180,lat);gT[y*GW+x]=29-47*Math.pow(al/90,1.6)+fbm(p,4,4,200)*9}}
+ for(let it=0;it<8;it++){const N=new Float32Array(M.length);for(let y=0;y<GH;y++)for(let x=0;x<GW;x++){const i=y*GW+x;N[i]=(M[i]*2+M[y*GW+(x+1)%GW]+M[y*GW+(x+GW-1)%GW]+M[Math.max(0,y-1)*GW+x]+M[Math.min(GH-1,y+1)*GW+x])/6}M=N}
+ gM=M;erode(E)}
+
+function ih(a,b,s){let h=Math.imul(a|0,374761393)+Math.imul(b|0,668265263)+Math.imul(s|0,1442695041)|0;h=Math.imul(h^h>>>13,1274126177);h^=h>>>16;return(h>>>0)/4294967296}
+function vn(x,y){const X=Math.floor(x),Y=Math.floor(y),u=x-X,v=y-Y,s=u*u*(3-2*u),t=v*v*(3-2*v),a=ih(X,Y,1),b=ih(X+1,Y,1),c=ih(X,Y+1,1),d=ih(X+1,Y+1,1);return(a+(b-a)*s)*(1-t)+(c+(d-c)*s)*t}
+let gG,gD,gLk,gFl,gFx,gFy,rp,RB;
+function getWorld(){return{seed,perm,plates,sea,cut,gT,gM,gG,gD,gLk,gFl,gFx,gFy,rp}}
+function setWorld(w){({seed,perm,plates,sea,cut,gT,gM,gG,gD,gLk,gFl,gFx,gFy,rp}=w);bucketize()}
+const bkey=(lo,la)=>(((Math.floor(lo+180)%360)+360)%360)*200+Math.floor(la+90);
+function bucketize(){RB=new Map();for(let k=0;k<rp.length;k+=5)for(const q of[0,2]){const key=bkey(rp[k+q],rp[k+q+1]);let l=RB.get(key);if(!l)RB.set(key,l=[]);if(l[l.length-1]!==k)l.push(k)}}
+function rdist(lon,lat){const cl=Math.cos(lat*D2R)*111.32,bx=Math.floor(lon+180),by=Math.floor(lat+90);let bd=1e9,bf=0;
+ for(let dx=-1;dx<2;dx++)for(let dy=-1;dy<2;dy++){const y=by+dy;if(y<0||y>179)continue;const l=RB.get((((bx+dx)%360+360)%360)*200+y);if(!l)continue;
+  for(const k of l){let u=rp[k]-lon,v=rp[k+2]-lon;if(u>180)u-=360;else if(u<-180)u+=360;if(v>180)v-=360;else if(v<-180)v+=360;
+   const ax=u*cl,ay=(rp[k+1]-lat)*111.32,ex=v*cl-ax,ey=(rp[k+3]-lat)*111.32-ay,L=ex*ex+ey*ey,t=L?Math.max(0,Math.min(1,-(ax*ex+ay*ey)/L)):0,qx=ax+t*ex,qy=ay+t*ey,dd=qx*qx+qy*qy;if(dd<bd){bd=dd;bf=rp[k+4]}}}
+ return bd<1e8?{d:Math.sqrt(bd),f:bf}:null}
+function blur(M,it){for(let t=0;t<it;t++){const N=new Float32Array(M.length);for(let y=0;y<GH;y++)for(let x=0;x<GW;x++){const i=y*GW+x;N[i]=(M[i]*2+M[y*GW+(x+1)%GW]+M[y*GW+(x+GW-1)%GW]+M[Math.max(0,y-1)*GW+x]+M[Math.min(GH-1,y+1)*GW+x])/6}M=N}return M}
+/* priority-flood: drainage directions plus the level every depression fills to */
+function drain(E){
+ const N=GW*GH,down=new Int32Array(N).fill(-1),fill=new Float32Array(N),seen=new Uint8Array(N),order=[],heap=[];
+ const push=(k,i)=>{heap.push([k,i]);let c=heap.length-1;while(c){const p=c-1>>1;if(heap[p][0]<=heap[c][0])break;[heap[p],heap[c]]=[heap[c],heap[p]];c=p}};
+ const pop=()=>{const r=heap[0],l=heap.pop();if(heap.length){heap[0]=l;let p=0;for(;;){let c=2*p+1;if(c>=heap.length)break;if(c+1<heap.length&&heap[c+1][0]<heap[c][0])c++;if(heap[p][0]<=heap[c][0])break;[heap[p],heap[c]]=[heap[c],heap[p]];p=c}}return r};
+ for(let i=0;i<N;i++)if(E[i]<0){seen[i]=1;fill[i]=E[i];push(0,i)}
+ while(heap.length){const[k,i]=pop();order.push(i);const x=i%GW,y=i/GW|0;for(let dy=-1;dy<2;dy++)for(let dx=-1;dx<2;dx++){const Y=y+dy;if(Y<0||Y>=GH)continue;const j=Y*GW+(x+dx+GW)%GW;if(!seen[j]){seen[j]=1;down[j]=i;fill[j]=Math.max(E[j],k+.01);push(fill[j],j)}}}
+ return{down,order,fill}}
+/* ice ages carve overdeepened basins and troughs; rivers then cut valleys into whatever is left */
+function erode(E){
+ const N=GW*GH;gG=new Float32Array(N);
+ for(let i=0;i<N;i++){const e=E[i];if(e<-250)continue;const Tia=gT[i]-9.5-.0062*Math.max(0,e);gG[i]=sm(-1,-10,Tia)*(.45+.55*sm(.1,.35,gM[i]))}
+ gG=blur(gG,2);
+ const r1=drain(E),ice=new Float32Array(N);
+ for(let o=r1.order.length-1;o>=0;o--){const i=r1.order[o];if(E[i]<-150)continue;ice[i]+=gG[i]*(.2+Math.min(1,gM[i]));const d=r1.down[i];if(d>=0&&gG[i]>.12)ice[d]+=ice[i]*.97}
+ let sg=new Float32Array(N);for(let i=0;i<N;i++)if(gG[i]>.08&&E[i]>-250)sg[i]=-gG[i]*Math.min(850,60*Math.sqrt(ice[i]));
+ sg=blur(sg,1);
+ const E2=E.map((v,i)=>v+sg[i]),r2=drain(E2),{down,order,fill}=r2,flow=new Float32Array(N);
+ for(let o=order.length-1;o>=0;o--){const i=order[o];if(E2[i]<0)continue;flow[i]+=Math.max(0,gM[i]-.12);if(down[i]>=0)flow[down[i]]+=flow[i]}
+ const Hn=new Float32Array(N),inc=new Float32Array(N),lvl=new Float32Array(N);gLk=new Float32Array(N);
+ for(let o=0;o<order.length;o++){const i=order[o];if(E2[i]<0){Hn[i]=E2[i];continue}
+  const d=down[i],dp=fill[i]-E2[i];if(dp>30){const fr=Math.max(0,Math.min(1,(gM[i]-.12)*2.6));if(dp*fr>25){gLk[i]=dp*fr;lvl[i]=E2[i]+dp*fr}}
+  if(dp>1||d<0){Hn[i]=fill[i];continue}
+  const c=.015*Math.sqrt(flow[i]),H=(fill[i]+c*Hn[d])/(1+c);Hn[i]=Math.max(Math.min(E2[i],H),Math.min(E2[i],.5));inc[i]=E2[i]-Hn[i]}
+ const ib=blur(inc,2);gD=new Float32Array(N);for(let i=0;i<N;i++)gD[i]=sg[i]-ib[i];
+ gFl=new Float32Array(N);for(let i=0;i<N;i++)gFl[i]=gLk[i]>0?lvl[i]:fill[i];
+ let fx=new Float32Array(N),fy=new Float32Array(N);
+ for(let y=0;y<GH;y++)for(let x=0;x<GW;x++){const i=y*GW+x;fx[i]=E2[y*GW+(x+GW-1)%GW]-E2[y*GW+(x+1)%GW];fy[i]=E2[Math.min(GH-1,y+1)*GW+x]-E2[Math.max(0,y-1)*GW+x]}
+ gFx=blur(fx,2);gFy=blur(fy,2);
+ makeRivers(E2,r2,flow)}
+function makeRivers(E,r,flow){
+ const{down}=r,N=GW*GH;
+ const node=i=>{const x=i%GW,y=i/GW|0,R=rng(i^seed);return[(x+.2+R()*.6)/GW*360-180,90-(y+.2+R()*.6)/GH*180]};
+ const out=[];
+ const sub=(a,b,f,dp)=>{if(!dp){out.push(a[0],a[1],b[0],b[1],f);return}const dx=b[0]-a[0],dy=b[1]-a[1],k=(ih(Math.round(a[0]*1e3),Math.round(a[1]*1e3),Math.round((b[0]+b[1])*1e3))-.5)*.45,c=[(a[0]+b[0])/2-dy*k,(a[1]+b[1])/2+dx*k];sub(a,c,f,dp-1);sub(c,b,f,dp-1)};
+ for(let i=0;i<N;i++)if(E[i]>=0&&flow[i]>6&&down[i]>=0){const a=node(i),b=node(down[i]);if(Math.abs(a[0]-b[0])<180)sub(a,b,flow[i],5)}
+ rp=Float32Array.from(out);bucketize()}
+const aniso=(p,u,f,o,so,len)=>{let s=0;for(let k=-2;k<=2;k++){const t=k*len/f;s+=fbm([p[0]+u[0]*t,p[1]+u[1]*t,p[2]+u[2]*t],f,o,so)}return s*.6};
+let LK0=.45,LK1=.23;
+function sample(lon,lat,oct,km=1){
+ const p=xyz(lon,lat),al=Math.abs(lat),Gl=grid(gG,lon,lat);
+ let e=rawElev(p,oct)-sea+grid(gD,lon,lat);
+ /* river valleys: V-shaped when fluvial, flat-floored U-shaped under ice */
+ let rd=null;
+ if(e>-40){rd=rdist(lon,lat);if(rd){const Wv=(1.5+.9*Math.sqrt(rd.f))*(1+1.2*Gl),Dv=Math.min(700,22*Math.sqrt(rd.f))*(1+.9*Gl),t=rd.d/Wv;if(t<1)e-=Dv*(Gl>.35?1-sm(.5,1,t):(1-t)*(1-t))}}
+ const T=grid(gT,lon,lat)-Math.max(0,e)*.0062+fbm(p,60,3,300)*4;
+ const M=grid(gM,lon,lat)*(1+fbm(p,25,5,400)*.8);
+ let lk=0,dep=0;
+ if(e>0&&grid(gLk,lon,lat)>25){const F=grid(gFl,lon,lat);if(e<F-1){lk=1;dep=F-e}}
+ if(!lk&&e>1&&e<3500&&T>-8){
+  /* one lake field for every zoom: octaves are added only while their features span >1.6 tiles, so big lakes persist and small ones appear as you zoom in */
+  const oc=f=>Math.min(11,Math.floor(Math.log2(6371/(1.6*km*f)))+1);
+  const no=oc(100);
+  if(Gl>.06&&no>0){let fx=grid(gFx,lon,lat),fy=grid(gFy,lon,lat);const l=Math.hypot(fx,fy)+1e-6;fx/=l;fy/=l;const sl=Math.sin(lon*D2R),cl=Math.cos(lon*D2R),sp=Math.sin(lat*D2R),cp=Math.cos(lat*D2R);
+   const u=[-sl*fx-sp*cl*fy,cl*fx-sp*sl*fy,cp*fy],v=aniso(p,u,100,no,500,.7),thr=-(LK0-.2*Math.min(1,Gl));
+   if(v<thr){lk=2;dep=(thr-v)*700+3}}
+  const nt=oc(300);
+  if(!lk&&nt>0&&Gl<.5&&T<5&&T>-15&&M>.08){const w=fbm(p,300,nt,700);if(w<-LK1){lk=3;dep=(-LK1-w)*90+2}}
+  if(!lk&&rd&&rd.f>25&&e<500){const w=Math.sqrt(rd.f)*.06,fo=6371/(w*4);if(w*4>1.6*km&&rd.d>w*.7&&rd.d<w*4+1.2&&fbm(p,fo,2,950)<-.02){lk=4;dep=3+w*8}}}
+ let n;
+ if(e<0){if(T<-9+fbm(p,40,4,5)*8)n=2;else n=e<-5500?16:e<-3000?0:e<-200?1:15}
+ else if(lk)n=18;
+ else if(T<-10||(e>5200))n=3;
+ else if(e>3400||(e>2200&&T<3))n=12;
+ else if(T<0)n=4;
+ else if(e<12&&al<65)n=13;
+ else if(T<6)n=M>.22?5:4;
+ else if(T<19)n=M<.16?9:M<.32?8:M<.7?6:7;
+ else n=M<.2?10:M<.48?11:M<.72?14:17;
+ return{e,T,M,n,G:Gl,lk,dep}}
+const BIOMES=[["Ocean",[30,66,112]],["Open sea",[42,88,136]],["Sea ice",[205,220,230]],["Ice sheet",[240,244,248]],["Tundra",[147,148,125]],["Taiga",[62,94,72]],["Temperate forest",[76,118,62]],["Temperate rainforest",[48,100,70]],["Grassland",[138,158,82]],["Cold desert / steppe",[175,163,122]],["Hot desert",[216,191,134]],["Savanna",[170,166,80]],["Mountain rock",[128,116,105]],["Beach / coast",[210,198,152]],["Seasonal tropical forest",[80,130,50]],["Shallow shelf",[74,132,170]],["Deep trench",[18,42,80]],["Tropical rainforest",[32,92,40]],["Lake",[70,134,176]]];
+</script><script id="work" type="text/plain">
+const GROUND={4:[140,138,108],5:[60,74,52],6:[82,96,52],7:[54,82,56],8:[128,152,76],9:[170,156,116],10:[218,192,136],11:[180,168,92],13:[214,200,156],14:[84,108,48],17:[46,78,40]};
+/* biome -> [tree probability per 5 m cell, crown radius m, kind(0 broadleaf,1 conifer,2 palm,3 acacia), crown colour] */
+const TREE={17:[.85,4.2,0,[26,86,36]],14:[.7,3.4,0,[66,124,42]],7:[.8,4,0,[40,98,56]],6:[.55,3.3,0,[58,116,46]],5:[.55,2.3,1,[30,70,50]],11:[.07,3.6,3,[104,124,50]],8:[.012,3,0,[88,126,52]],13:[.02,2.8,2,[76,134,56]]};
+const SHR={8:[.1,.9],11:[.14,1],9:[.22,.9],10:[.06,.8],4:[.3,.7],6:[.12,.8],5:[.1,.8],14:[.15,1],17:[.1,.9],7:[.12,1],13:[.04,.7]};
+const ROCK={12:.3,10:.03,9:.04,4:.05,8:.008,5:.02,13:.03};
+const FID=[1,2,3,4];
+function chunk(z,cx,cy){
+ const n=64,d=360/(512*2**z),lon0=-180+cx*n*d,lat0=90-cy*n*d,km=d*KM/360,cm=d*111320,oct=Math.max(1,Math.min(18,Math.ceil(Math.log2(160/km))));
+ const ind=cm<=7,stip=!ind&&cm<=80,fine=cm<=80,WX0=(lon0+180)*111320,WY0=(90-lat0)*111320;
+ const W=n+2,S=[];for(let y=0;y<W;y++)for(let x=0;x<W;x++){S.push(sample(lon0+(x-.5)*d,Math.max(-90,Math.min(90,lat0-(y-.5)*d)),oct,km))}
+ const wet=new Uint8Array(n*n),lon1=lon0+n*d,lat1=lat0-n*d;
+ function seg(a,b,w){const dx=b[0]-a[0],dy=b[1]-a[1],L=Math.hypot(dx,dy),m=L*.5+d;
+  if(Math.max(a[0],b[0])+m<lon0||Math.min(a[0],b[0])-m>lon1||Math.max(a[1],b[1])+m<lat1||Math.min(a[1],b[1])-m>lat0)return;
+  if(L>d*3){const k=(ih(a[0]*1e5,a[1]*1e5,3)-.5)*.45,c=[(a[0]+b[0])/2-dy*k,(a[1]+b[1])/2+dx*k];seg(a,c,w);seg(c,b,w);return}
+  const r=Math.max(w/KM*180,d*.55),x0=Math.max(0,Math.floor((Math.min(a[0],b[0])-r-lon0)/d)),x1=Math.min(n-1,Math.ceil((Math.max(a[0],b[0])+r-lon0)/d)),y0=Math.max(0,Math.floor((lat0-Math.max(a[1],b[1])-r)/d)),y1=Math.min(n-1,Math.ceil((lat0-Math.min(a[1],b[1])+r)/d));
+  for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){const px=lon0+(x+.5)*d-a[0],py=lat0-(y+.5)*d-a[1],t=Math.max(0,Math.min(1,(px*dx+py*dy)/(L*L||1)));if(Math.hypot(px-t*dx,py-t*dy)<=r)wet[y*n+x]=1}}
+ for(let k=0;k<rp.length;k+=5){const f=rp[k+4];if(km<25||f>km/2)seg([rp[k],rp[k+1]],[rp[k+2],rp[k+3]],Math.sqrt(f)*.06)}
+ const img=new Uint8ClampedArray(n*n*4),el=new Float32Array(n*n),bi=new Uint8Array(n*n),fe=new Uint8Array(n*n),wat=new Uint8Array(n*n),bb=new Uint8Array(n*n),bk=new Uint8Array(n*n),sl=new Float32Array(n*n),sd=new Uint8Array(n*n);
+ const put=(i,c,l=1)=>{img[i*4]=c[0]*l;img[i*4+1]=c[1]*l;img[i*4+2]=c[2]*l;img[i*4+3]=255};
+ const OX=cx*n,OY=cy*n;
+ for(let y=0;y<n;y++)for(let x=0;x<n;x++){const j=(y+1)*W+x+1,s=S[j],i=y*n+x,lon=lon0+(x+.5)*d,lat=lat0-(y+.5)*d,wx=WX0+(x+.5)*cm,wy=WY0+(y+.5)*cm;
+  const gx=(S[j+1].e-S[j-1].e)/(2*cm),gy=(S[j+W].e-S[j-W].e)/(2*cm);sl[i]=Math.hypot(gx,gy);
+  let b=s.n,wt=0,depth=0;
+  if(s.lk&&(s.lk===1||sl[i]<(cm>300?9:s.lk===2?.35:.12))){wt=2;depth=s.dep;b=s.n===18?(s.T<-8?3:6):b}
+  else if(wet[i]&&s.e>=0&&b!==3)wt=1;
+  wat[i]=wt;bb[i]=b;el[i]=s.e;bi[i]=wt===1?255:wt===2?250+(s.lk||4):b;
+  const rp=.96+.08*ih(OX+x,OY+y,9);
+  if(wt===1){put(i,[62,122,168],rp);continue}
+  if(wt===2){const t=Math.min(.7,depth/60);put(i,[100-56*t,160-64*t,186-46*t],rp);continue}
+  let c=(fine&&GROUND[b])||BIOMES[b][1];
+  if(fine&&s.e>=0){const v=vn(wx/7,wy/7);c=c.map(q=>q*(.9+.2*v));
+   if(b===10&&cm<=20){const r=1+.05*Math.sin((wx*.8+wy*.5)/(cm<2?1.6:5)+v*5);c=c.map(q=>q*r)}
+   if(s.G>.15&&b>3&&b!==13){const t=Math.min(.6,s.G*.45*(.4+vn(wx/18,wy/18)*1.2));c=c.map((q,k)=>q+([134,130,122][k]-q)*t)}
+   if(b>3&&sl[i]>.4){const t=Math.min(1,(sl[i]-.4)*3);c=c.map((q,k)=>q+([112,102,94][k]-q)*t)}}
+  const sh=Math.max(.62,Math.min(1.35,1+Math.atan((gx+gy)*(s.e<0?6:14))*.33));
+  put(i,c,sh*rp)}
+ /* river and lake banks, reeds */
+ if(cm<=60){const passes=cm<.8?3:cm<1.6?2:1;for(let p=0;p<passes;p++){const nb=[];for(let y=0;y<n;y++)for(let x=0;x<n;x++){const i=y*n+x;if(wat[i]||bk[i]||bb[i]<4||bb[i]===3||el[i]<0)continue;
+   const w=k=>k>=0&&k<n*n&&(wat[k]||bk[k]);if((x>0&&w(i-1))||(x<n-1&&w(i+1))||(y>0&&w(i-n))||(y<n-1&&w(i+n)))nb.push([i,p])}
+  for(const[i,q]of nb){bk[i]=1;const h=ih(OX+i%n,OY+(i/n|0),12);if(q===0&&cm<=3&&h<.3){put(i,[78,102,50],.9+.2*h);fe[i]=8}else{put(i,[172,154,108],.9+.16*h);fe[i]=9}}}}
+ function disc(px,py,r,c,fid,kind,ph){r=Math.max(r,.75);const x0=Math.max(0,Math.floor(px-r)),x1=Math.min(n-1,Math.ceil(px+r)),y0=Math.max(0,Math.floor(py-r)),y1=Math.min(n-1,Math.ceil(py+r));
+  for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){const dx=x+.5-px,dy=y+.5-py;let rr=r;const a=Math.atan2(dy,dx);
+   if(kind===1)rr=r*(.7+.3*Math.abs(Math.cos(2*a+ph)));else if(kind===2)rr=r*(.4+.6*Math.abs(Math.cos(3*a+ph)));
+   const dd=Math.hypot(dx,dy);if(dd>rr)continue;const i=y*n+x;if(wat[i])continue;
+   put(i,c,(1.12-.34*(dx+dy)/(1.41*r))*(dd>rr*.86?.86:1)*(.9+.2*ih(OX+x,OY+y,5)));fe[i]=fid}}
+ function tree(px,py,r,c,fid,kind,ph){if(r<=1.6||kind===1||kind===2){disc(px,py,r,c,fid,kind,ph);return}
+  const m=r>3.5?5:3;disc(px,py,r*.72,c,fid,0,0);const L=[];for(let k=0;k<m;k++){const a=ph+k*6.283/m;L.push([px+Math.cos(a)*r*.48,py+Math.sin(a)*r*.48])}
+  L.sort((a,b)=>a[1]-b[1]);for(const[l,t]of L)disc(l,t,r*.58,c,fid,0,0)}
+ function scatter(sg,salt,f){const g0=Math.floor((WX0-9)/sg),g1=Math.floor((WX0+n*cm+9)/sg),h0=Math.floor((WY0-9)/sg),h1=Math.floor((WY0+n*cm+9)/sg);
+  for(let gj=h0;gj<=h1;gj++)for(let gi=g0;gi<=g1;gi++){const px=((gi+.15+.7*ih(gi,gj,salt+1))*sg-WX0)/cm,py=((gj+.15+.7*ih(gi,gj,salt+2))*sg-WY0)/cm;
+   const ix=Math.min(n-1,Math.max(0,Math.floor(px))),iy=Math.min(n-1,Math.max(0,Math.floor(py))),i=iy*n+ix;if(wat[i]||bk[i]||bb[i]<4||bb[i]===3||el[i]<0)continue;f(px,py,i,gi,gj,ih(gi,gj,salt),S[(iy+1)*W+ix+1])}}
+ if(cm<=2.5){
+  scatter(2.5,40,(px,py,i,gi,gj,h,s)=>{const b=bb[i],q=SHR[b];if(!q||h>=q[0]||sl[i]>.5)return;const v=ih(gi,gj,44);const c=b===10?[150,136,84]:b===9?[128,120,82]:b===4?[116,108,90]:[64,98,44];disc(px,py,q[1]*(.7+.6*v)/cm,c.map(k=>k*(.85+.3*ih(gi,gj,45))),5,0,0)});
+  scatter(2.5,60,(px,py,i,gi,gj,h,s)=>{const b=bb[i],p=(ROCK[b]||0)+(sl[i]>.2?sl[i]*.5:0)+s.G*.05;if(h>=p)return;const v=ih(gi,gj,62);disc(px,py,(.4+v*v)/cm,(b===10||b===9)?[158,136,108]:[128,122,116],6,0,0)})}
+ if(ind){const trees=[];
+  scatter(5,10,(px,py,i,gi,gj,h,s)=>{const b=bb[i],T=TREE[b];if(!T||h>=T[0]*(1-s.G*.5)||sl[i]>.55||(b===13&&s.T<18))return;
+   let kind=T[2];const v=ih(gi,gj,23);if((b===7&&v>.5)||(b===6&&s.T<9&&v>.6))kind=1;
+   let col=kind===1?[30,70,50]:T[3];if(b===6&&kind===0&&ih(gi,gj,26)>.92)col=[196,132,44];const t=.85+.3*ih(gi,gj,24);
+   trees.push([py,px,T[1]*(.7+.6*ih(gi,gj,22))/cm,col.map(k=>k*t),kind,ih(gi,gj,25)*6.283])});
+  trees.sort((a,b)=>a[0]-b[0]);
+  for(const[py,px,r,,]of trees){const cxx=px+r*.5,cyy=py+r*.4,rr=r*.95,x0=Math.max(0,Math.floor(cxx-rr)),x1=Math.min(n-1,Math.ceil(cxx+rr)),y0=Math.max(0,Math.floor(cyy-rr)),y1=Math.min(n-1,Math.ceil(cyy+rr));
+   for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++)if(Math.hypot(x+.5-cxx,y+.5-cyy)<=rr)sd[y*n+x]=1}
+  for(let i=0;i<n*n;i++)if(sd[i]&&!fe[i]&&!wat[i]){img[i*4]*=.78;img[i*4+1]*=.78;img[i*4+2]*=.78}
+  for(const[py,px,r,c,k,ph]of trees)tree(px,py,r,c,FID[k],k,ph)}
+ /* coarse canopy stipple, tiny flowers and grass tufts */
+ if(fine&&(stip||cm<=1.3))for(let y=0;y<n;y++)for(let x=0;x<n;x++){const i=y*n+x,b=bb[i];if(wat[i]||bk[i]||fe[i]||el[i]<0||b<4||b===3)continue;
+  const gx=OX+x,gy=OY+y;
+  if(stip){const T=TREE[b];if(T&&!(b===13&&S[(y+1)*W+x+1].T<18)&&sl[i]<.55){const cov=Math.min(.95,T[0]*Math.PI*T[1]*T[1]/25),wx=WX0+(x+.5)*cm,wy=WY0+(y+.5)*cm;
+    if(ih(gx,gy,30)<cov*(.6+.8*vn(wx/60,wy/60))){const k=b===5?1:T[2];put(i,k===1?[30,70,50]:T[3],.8+.35*ih(gx,gy,31));fe[i]=FID[k]}}}
+  else if(b===8||b===11||b===4||b===6||b===14){const h=ih(gx,gy,50);if(h<.04){put(i,[[240,230,90],[245,245,245],[190,120,200],[230,120,90]][ih(gx,gy,51)*4|0],1);fe[i]=7}else if(h>.8)for(let k=0;k<3;k++)img[i*4+k]*=.85}}
+ return{img,el,bi,fe}}
+onmessage=ev=>{const m=ev.data;
+ if(m.t==='build'){build(m.seed);postMessage({t:'world',w:getWorld()})}
+ else if(m.t==='world'){setWorld(m.w);postMessage({t:'ready'})}
+ else{const r=chunk(m.z,m.cx,m.cy);postMessage({t:'chunk',key:m.key,gen:m.gen,...r},[r.img.buffer,r.el.buffer,r.bi.buffer,r.fe.buffer])}}
+</script><script>
+const $=i=>document.getElementById(i),cv=$('c'),g=cv.getContext('2d');
+const src=$('core').textContent+$('work').textContent,url=URL.createObjectURL(new Blob([src],{type:'text/javascript'}));
+const names=BIOMES.map(b=>b[0]);names[251]='Depression lake';names[252]='Glacial lake';names[253]='Thaw lake';names[254]='Floodplain lake';names[255]='River';const FEAT=['','Broadleaf tree','Conifer','Palm','Acacia','Shrub','Boulder','Wildflowers','Reeds','Muddy bank'];
+let workers=[],cache=new Map(),pending=new Set(),gen=0,ready=false,lon=0,lat=0,ppd=1,W,H,dirty=true,pick=null;
+function start(seed){gen++;ready=false;cache.clear();pending.clear();workers.forEach(w=>w.terminate());workers=[];
+ $('info').textContent='Forming plates, climate and rivers… (a few seconds)';
+ const num=Math.max(1,Math.min(4,(navigator.hardwareConcurrency||2)-1));
+ for(let i=0;i<num;i++){const w=new Worker(url);w.busy=true;workers.push(w);w.onmessage=e=>{const m=e.data;
+  if(m.t==='world'){workers.slice(1).forEach(o=>o.postMessage({t:'world',w:m.w}));w.busy=false;ready=true;$('info').textContent='Drag to pan, pinch or scroll to zoom, tap a tile to inspect.'}
+  else if(m.t==='ready')w.busy=false;
+  else{w.busy=false;if(m.gen===gen){const c=document.createElement('canvas');c.width=c.height=64;c.getContext('2d').putImageData(new ImageData(m.img,64,64),0,0);cache.set(m.key,{c,el:m.el,bi:m.bi,fe:m.fe});pending.delete(m.key);if(cache.size>1400)cache.delete(cache.keys().next().value)}}
+  dirty=true}}
+ workers[0].postMessage({t:'build',seed});dirty=true}
+const minP=()=>Math.min(W/360,H/180),maxP=()=>16/(360/(512*2**17));
+function clamp(){ppd=Math.max(minP(),Math.min(maxP(),ppd));lon=((lon+180)%360+360)%360-180;lat=Math.max(-90,Math.min(90,lat))}
+function level(){return Math.max(-3,Math.min(17,Math.round(Math.log2(360/512*ppd/+$('ts').value))))}
+function draw(){requestAnimationFrame(draw);if(!dirty)return;dirty=false;
+ g.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0);g.imageSmoothingEnabled=false;g.fillStyle='#0d1520';g.fillRect(0,0,W,H);
+ const z=level(),d=360/(512*2**z),span=64*d,nx=Math.ceil(360/span-1e-9),ny=Math.ceil(180/span-1e-9),want=[];
+ const l0=lon-W/2/ppd,t0=lat+H/2/ppd;
+ for(let wrap=-1;wrap<=1;wrap++){const base=wrap*360;
+  const a=Math.max(0,Math.floor((l0-base+180)/span)),b=Math.min(nx-1,Math.floor((l0+W/ppd-base+180)/span)),c=Math.max(0,Math.floor((90-t0)/span)),e=Math.min(ny-1,Math.floor((90-t0+H/ppd)/span));
+  for(let cy=c;cy<=e;cy++)for(let cx=a;cx<=b;cx++){const L=-180+cx*span,T=90-cy*span,sx=(L+base-l0)*ppd,sy=(t0-T)*ppd,s=span*ppd;
+   const cw=Math.min(span,180-L),ch=Math.min(span,T+90),key=z+'/'+cx+'/'+cy,k=cache.get(key);
+   if(k)g.drawImage(k.c,0,0,cw/d,ch/d,sx,sy,cw*ppd+.5,ch*ppd+.5);
+   else{want.push({key,z,cx,cy,r:Math.hypot(sx+s/2-W/2,sy+s/2-H/2)});
+    for(let u=1;u<=8&&z-u>=-3;u++){const f=2**u,p=cache.get((z-u)+'/'+Math.floor(cx/f)+'/'+Math.floor(cy/f));if(p){const q=64/f;g.drawImage(p.c,(cx%f)*q,(cy%f)*q,q*cw/span,q*ch/span,sx,sy,cw*ppd+.5,ch*ppd+.5);break}}}}}
+ if(ready){want.sort((a,b)=>a.r-b.r);for(const w of workers){if(w.busy)continue;const j=want.find(q=>!pending.has(q.key));if(!j)break;pending.add(j.key);w.busy=true;w.postMessage({t:'c',gen,key:j.key,z:j.z,cx:j.cx,cy:j.cy})}}
+ const km=d*40075/360,fmt=v=>v>=1?v.toFixed(v<10?1:0)+' km':(v*1000).toFixed(v<.01?1:0)+' m';
+ const bar=fmt(100/ppd*40075/360);g.fillStyle='#fff';g.fillRect(12,H-64,100,3);g.font='12px system-ui';g.fillText(bar,12,H-70);
+ if(ready){let s='Tile: '+fmt(km)+(want.length?' · loading…':'');if(pick){const[x,y]=pick,cx=Math.floor((x+180)/span),cy=Math.floor((90-y)/span),k=cache.get(z+'/'+cx+'/'+cy);if(k){const i=Math.min(63,Math.floor((90-y)/d-cy*64))*64+Math.min(63,Math.floor((x+180)/d-cx*64));s+=' · '+(FEAT[k.fe[i]]?FEAT[k.fe[i]]+' on ':'')+names[k.bi[i]]+', '+Math.round(k.el[i])+' m · '+Math.abs(y).toFixed(3)+'°'+(y<0?'S':'N')+' '+Math.abs(x).toFixed(3)+'°'+(x<0?'W':'E')}}else s+=' · tap a tile to inspect';$('info').textContent=s}}
+function zoom(f,x=W/2,y=H/2){const a=lon+(x-W/2)/ppd,b=lat-(y-H/2)/ppd;ppd*=f;clamp();lon=a-(x-W/2)/ppd;lat=b+(y-H/2)/ppd;clamp();dirty=true}
+const pts=new Map();let moved=0;
+cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);pts.set(e.pointerId,[e.clientX,e.clientY]);if(pts.size===1)moved=0};
+cv.onpointermove=e=>{const o=pts.get(e.pointerId);if(!o)return;const n=[e.clientX,e.clientY];if(pts.size===1){lon-=(n[0]-o[0])/ppd;lat+=(n[1]-o[1])/ppd;clamp()}else{const q=[...pts].find(p=>p[0]!==e.pointerId)[1],a=Math.hypot(o[0]-q[0],o[1]-q[1]),b=Math.hypot(n[0]-q[0],n[1]-q[1]);if(a>0)zoom(b/a,(n[0]+q[0])/2,(n[1]+q[1])/2);moved=99}moved+=Math.abs(n[0]-o[0])+Math.abs(n[1]-o[1]);pts.set(e.pointerId,n);dirty=true};
+cv.onpointerup=e=>{if(moved<8){const x=lon+(e.clientX-W/2)/ppd,y=lat-(e.clientY-H/2)/ppd;if(Math.abs(y)<90)pick=[((x+540)%360)-180,y];dirty=true}pts.delete(e.pointerId)};
+cv.onpointercancel=e=>pts.delete(e.pointerId);
+cv.onwheel=e=>{e.preventDefault();zoom(Math.exp(-e.deltaY*.0015),e.clientX,e.clientY)};
+$('in').onclick=()=>zoom(2);$('out').onclick=()=>zoom(.5);$('home').onclick=()=>{lon=lat=0;ppd=minP();dirty=true};
+$('ts').onchange=()=>dirty=true;$('go').onclick=()=>{pick=null;start(+$('seed').value|0)};
+$('rnd').onclick=()=>{$('seed').value=Math.random()*99999|0;$('go').onclick()};
+function size(){W=innerWidth;H=innerHeight;cv.width=W*devicePixelRatio;cv.height=H*devicePixelRatio;cv.style.width=W+'px';cv.style.height=H+'px';if(W)clamp();dirty=true}
+onresize=size;size();ppd=Math.max(minP(),H/220);start(7);draw();
+</script></body></html>
